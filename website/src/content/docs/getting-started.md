@@ -9,11 +9,13 @@ sets `SQL_MODE=ORACLE` and the rest of the session itself), plus a login role
 for the proxy to use. Below, "the client" is any supported Oracle driver.
 
 :::note[Getting the image / binary]
-`docker pull levyks/dbsaci:0.3.2` — a ~20 MB image: one static binary (musl + mimalloc) and a CA bundle on `scratch`; no shell, no package manager. It is also buildable from the repo's
+`docker pull levyks/dbsaci:0.3.4` — a ~20 MB image: one static binary (musl + mimalloc) and a CA bundle on `scratch`; no shell, no package manager.
+Every release is published on [Docker Hub](https://hub.docker.com/r/levyks/dbsaci/tags)
+as `levyks/dbsaci:<version>` (matching the git tag `v<version>`), and `latest`
+follows the newest release; pin a version in anything you deploy. The image is
+also buildable from the repo's
 [`Dockerfile`](https://github.com/Levyks/dbsaci/blob/main/Dockerfile), and
 [building from source](#option-e--build-from-source) is a single `cargo build`.
-Pre-built stand-alone binaries, when published, land on the
-[GitHub releases page](https://github.com/Levyks/dbsaci/releases).
 :::
 
 ## Option A — Docker Compose (proxy + database)
@@ -39,7 +41,7 @@ services:
     ports: ["5432:5432"]
 
   dbsaci:
-    image: levyks/dbsaci:0.3.2
+    image: levyks/dbsaci:0.3.4
     depends_on: [postgres]
     environment:
       DBSACI_LISTEN: 0.0.0.0:1521
@@ -73,7 +75,7 @@ docker run --rm -p 1521:1521 -p 9500:9500 \
   -e DBSACI_DB_PASSWORD=pgpw \
   -e DBSACI_ORACLE_VERSION=19 \
   -e DBSACI_HEALTH_ADDR=0.0.0.0:9500 \
-  levyks/dbsaci:0.3.2
+  levyks/dbsaci:0.3.4
 ```
 
 Your PostgreSQL must have `orafce` installed in the target database
@@ -117,11 +119,58 @@ the container image runs the same way. On startup, `serve` checks every
 configured login and logs what it found — a missing schema or dictionary shows
 up there instead of at the first client.
 
+With Docker Compose, a one-shot `install` service creates (or, after an upgrade,
+updates) the dictionary before the proxy starts:
 
-## Option D — Binary from GitHub Releases
+```yaml title="docker-compose.yml"
+services:
+  mariadb:
+    image: mariadb:11.8
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: APPUSER
+      MARIADB_USER: appuser
+      MARIADB_PASSWORD: apppw
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 30
 
-Download the archive for your platform from the
-[releases page](https://github.com/Levyks/dbsaci/releases), extract it, and run:
+  # Creates or upgrades the Oracle data dictionary, then exits.
+  dbsaci-install:
+    image: levyks/dbsaci:0.3.4
+    command: install
+    depends_on:
+      mariadb: { condition: service_healthy }
+    environment:
+      DBSACI_BACKEND: mariadb
+      DBSACI_DB_HOST: mariadb
+      DBSACI_ADMIN_PASSWORD: root
+
+  dbsaci:
+    image: levyks/dbsaci:0.3.4
+    depends_on:
+      dbsaci-install: { condition: service_completed_successfully }
+    environment:
+      DBSACI_BACKEND: mariadb
+      DBSACI_DB_HOST: mariadb
+      DBSACI_DB_USERS: appuser:apppw
+      DBSACI_LISTEN: 0.0.0.0:1521
+      DBSACI_HEALTH_ADDR: 0.0.0.0:9500
+    ports:
+      - "1521:1521"   # Oracle listener
+      - "9500:9500"   # /healthz /readyz /metrics
+```
+
+Then connect as `appuser` / `apppw` to `//localhost:1521/FREEPDB1`.
+
+
+## Option D — Stand-alone binary
+
+Stand-alone binaries are not published for 0.3.x (the
+[releases page](https://github.com/Levyks/dbsaci/releases) only has old 0.0.x
+builds); use the Docker image or [build from source](#option-e--build-from-source).
+The binary runs the same way:
 
 ```bash
 ./dbsaci \

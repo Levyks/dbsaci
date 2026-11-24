@@ -28,7 +28,7 @@ feature.
 | --- | :---: | :---: | --- |
 | Oracle TNS/TTC listener | ✓ | ✓ | One protocol endpoint for both backends. |
 | Oracle authentication (19c and 11g personas) | ✓ | ✓ | 12c PBKDF2 and 11g O5LOGON/MD5 paths. |
-| Oracle client drivers | ✓ | ✓ | `python-oracledb`, JDBC, ODP.NET, `oracle-rs`; OCI thick is additionally covered on PostgreSQL. |
+| Oracle client drivers | ✓ | ✓ | `python-oracledb`, JDBC, ODP.NET, `oracle-rs`; OCI thick runs the corpus on PostgreSQL and a probe (autocommit, array DML) on MariaDB. |
 | Oracle schema == user mapping | ✓ | ✓ | PostgreSQL: per-user schema + `search_path`. MariaDB: login `APPUSER` → account `appuser`, database `APPUSER`. |
 | Oracle identifier semantics | ✓ | ✓ | MariaDB: unquoted words upper-cased, quoted kept exact, for every identifier role; works with any `lower_case_table_names` (`--identifier-case upper`/`lower`). |
 | Scalar binds | ✓ | ✓ | Typed values are passed as backend parameters; up to 65,535 binds per statement. |
@@ -79,8 +79,8 @@ feature.
 | Describe metadata | ✓ | ✓ | MariaDB reports real precision/scale and nullability; `CHAR` is blank-padded. |
 | `DATE` and `TIMESTAMP` | ✓ | ✓ | Oracle-compatible wire encodings; MariaDB temporal text is normalized before encoding, and `TIMESTAMP` microseconds survive binds. |
 | `TIMESTAMP WITH TIME ZONE` | ✓ | ✗ | PostgreSQL has the stronger native/session-zone path; MariaDB zone-aware semantics are incomplete. |
-| `INTERVAL YEAR TO MONTH` | ✓ | ✗ | MariaDB date arithmetic is translated; result columns are not promoted to Oracle interval wire types 182/183. |
-| `INTERVAL DAY TO SECOND` | ✓ | ✗ | Same: arithmetic works; native interval describe/value for thin clients is PostgreSQL-only today. |
+| `INTERVAL YEAR TO MONTH` | ✓ | ✓ | MariaDB date arithmetic is translated; interval values reach python-oracledb thin as native type 182 (other drivers get text). |
+| `INTERVAL DAY TO SECOND` | ✓ | ✓ | Same, as native type 183. |
 | `BINARY_FLOAT` / `BINARY_DOUBLE` | ✓ | ✓ | Declared columns use domains (PG) / COMMENT markers (MariaDB); python-oracledb thin gets native wire types. |
 | `ROWID` | ✓ | ✗ | PostgreSQL maps to `ctid`. MariaDB does not invent a fake ROWID from a column named `id`. |
 | `CLOB` / `BLOB` inline values | ✓ | ✓ | Inline delivery only; no TTC locator streaming. LOB RPCs answer `ORA-22275` (not `ORA-03001`, which made HikariCP evict connections). |

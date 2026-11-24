@@ -21,7 +21,10 @@ Expressible on PostgreSQL, but the wire framing or translation is not written.
   `RETURNING <cols> INTO :out` DML works for **`python-oracledb` thin**
   (INSERT / UPDATE). PL/SQL OUT parameters (`BEGIN :x := … END`) and
   `SYS_REFCURSOR` are not implemented; ojdbc and ODP.NET get `ORA-03001` for
-  `RETURNING … INTO` rather than a silent drop.
+  `RETURNING … INTO` rather than a silent drop. This is also why JDBC
+  `DatabaseMetaData.getColumns` fails: ojdbc runs it as a PL/SQL block that
+  returns a REF CURSOR (`getTables`, `getPrimaryKeys`, `getIndexInfo`,
+  `getTypeInfo` and the like are plain queries and work).
 - **LOB streaming.** `CLOB` / `BLOB` values are delivered inline and capped at
   one ~64 MiB TTC packet. No TTC LOB locators, no multi-gigabyte streaming;
   LOB RPCs answer `ORA-22275` (connection pools such as HikariCP evicted
@@ -32,9 +35,6 @@ Expressible on PostgreSQL, but the wire framing or translation is not written.
 
 - **Native `BINARY_FLOAT` / `BINARY_DOUBLE` / `INTERVAL` describe for ojdbc and
   ODP.NET.** Those drivers still see NUMBER / text for those types.
-- **MariaDB native `INTERVAL` wire types (182/183).** Result columns stay text
-  (python-oracledb thin against PostgreSQL gets native intervals; against
-  MariaDB the probe expects text until a real type path exists).
 - **MariaDB `ROWID`, autonomous transactions, `WHERE CURRENT OF`,
   `PRAGMA EXCEPTION_INIT`.** Not implemented; earlier shims that guessed a
   column named `id` or silently dropped pragma semantics were removed.

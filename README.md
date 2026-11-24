@@ -104,8 +104,8 @@ for the backend-by-backend feature status.
 
 Then connect any Oracle client to `//host:1521/FREEPDB1`.
 
-Or run it from a container (`levyks/dbsaci:0.3.2`) —
-`docker run -p 1521:1521 -e DBSACI_DB_HOST=… levyks/dbsaci:0.3.2`. See the
+Or run it from a container (`levyks/dbsaci:0.3.4`) —
+`docker run -p 1521:1521 -e DBSACI_DB_HOST=… levyks/dbsaci:0.3.4`. See the
 [docs](https://levyks.github.io/dbsaci/getting-started/) for a full
 docker-compose.
 

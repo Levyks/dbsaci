@@ -21,8 +21,8 @@ Everything below has golden-corpus coverage. See the
   runs the golden corpus too: 634 / 637, the 3 skips being cases Oracle itself
   rejects over that transport (`ORA-01036` ×2, `ORA-00925`). It uses its own TTC
   dialect — little-endian fixed-width integers — which dbSaci emits from the
-  negotiated `TNS_CCAP_OCI1` capability. Not run in CI (needs a licensed Instant
-  Client).
+  negotiated `TNS_CCAP_OCI1` capability. On MariaDB an OCI probe covers driver
+  autocommit and array DML. Not run in CI (needs a licensed Instant Client).
 - **Scalar and array binds** go across as backend parameters (up to 65,535 per
   statement). A cached statement re-run with new binds (`REEXECUTE`) is
   handled, including an ojdbc `PreparedStatement` re-execute. Requests larger
@@ -124,7 +124,9 @@ mapped), user exceptions via `PRAGMA EXCEPTION_INIT`, and `SELECT … INTO`
 On **MariaDB**, anonymous blocks and simple routines run where Oracle mode
 accepts them; `ROWID`, `WHERE CURRENT OF`, autonomous transactions, and
 `EXCEPTION_INIT` are not emulated (no column-named-`id` or drop-the-pragma
-shims). Interval result columns stay text on MariaDB (no type 182/183).
+shims). `INTERVAL` values from `NUMTODSINTERVAL` / `NUMTOYMINTERVAL`, interval
+literals and casts reach python-oracledb thin as native Oracle intervals on
+MariaDB too (types 182/183); other drivers get Oracle-style text.
 
 ## Errors
 
