@@ -14,7 +14,9 @@ Every release is published on [Docker Hub](https://hub.docker.com/r/levyks/dbsac
 as `levyks/dbsaci:<version>` (matching the git tag `v<version>`), and `latest`
 follows the newest release; pin a version in anything you deploy. The image is
 also buildable from the repo's
-[`Dockerfile`](https://github.com/Levyks/dbsaci/blob/main/Dockerfile), and
+[`Dockerfile`](https://github.com/Levyks/dbsaci/blob/main/Dockerfile).
+Stand-alone binaries are attached to each
+[GitHub release](https://github.com/Levyks/dbsaci/releases/latest), and
 [building from source](#option-e--build-from-source) is a single `cargo build`.
 :::
 
@@ -165,12 +167,12 @@ services:
 Then connect as `appuser` / `apppw` to `//localhost:1521/FREEPDB1`.
 
 
-## Option D — Stand-alone binary
+## Option D — Binary from GitHub Releases
 
-Stand-alone binaries are not published for 0.3.x (the
-[releases page](https://github.com/Levyks/dbsaci/releases) only has old 0.0.x
-builds); use the Docker image or [build from source](#option-e--build-from-source).
-The binary runs the same way:
+Each [GitHub release](https://github.com/Levyks/dbsaci/releases/latest) carries
+a static Linux x86_64 binary (`x86_64-unknown-linux-musl`, any distribution), a
+Windows x86_64 build, and `SHA256SUMS`. On other platforms,
+[build from source](#option-e--build-from-source). Extract the archive and run:
 
 ```bash
 ./dbsaci \
