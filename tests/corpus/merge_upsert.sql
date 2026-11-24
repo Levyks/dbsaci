@@ -11,6 +11,7 @@
 
 -- fixture: CREATE TABLE IF NOT EXISTS mtgt (id INT PRIMARY KEY, val TEXT)
 -- fixture: CREATE TABLE IF NOT EXISTS msrc (id INT PRIMARY KEY, val TEXT)
+-- fixture: CREATE TABLE IF NOT EXISTS rv_mt (id INT, v VARCHAR(10))
 
 -- case: merge_update_reports_rowcount
 -- setup: TRUNCATE mtgt
@@ -57,4 +58,38 @@ SELECT id, val FROM mtgt ORDER BY id
 SELECT id FROM mtgt ORDER BY id
 -- expect:
 1
+-- end
+
+# MERGE semantics from the 0.3.0 translator review (no unique key on the
+# target, UPDATE/INSERT WHERE filters, DELETE WHERE after UPDATE).
+
+-- case: merge_without_unique_key_honours_on
+-- setup: DELETE FROM rv_mt
+-- setup: INSERT INTO rv_mt (id, v) VALUES (1, 'a')
+-- setup: MERGE INTO rv_mt d USING (SELECT 1 id, 'b' v FROM DUAL UNION ALL SELECT 2, 'c' FROM DUAL) s ON (d.id = s.id) WHEN MATCHED THEN UPDATE SET d.v = s.v WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)
+SELECT id, v FROM rv_mt ORDER BY id
+-- expect:
+1 | b
+2 | c
+-- end
+
+-- case: merge_update_where_and_insert_where
+-- setup: DELETE FROM rv_mt
+-- setup: INSERT INTO rv_mt (id, v) VALUES (1, 'a')
+-- setup: INSERT INTO rv_mt (id, v) VALUES (3, 'z')
+-- setup: MERGE INTO rv_mt d USING (SELECT 1 id, 'b' v FROM DUAL UNION ALL SELECT 2, 'c' FROM DUAL UNION ALL SELECT 3, 'y' FROM DUAL UNION ALL SELECT 4, 'q' FROM DUAL) s ON (d.id = s.id) WHEN MATCHED THEN UPDATE SET d.v = s.v WHERE s.id <> 3 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v) WHERE s.id <> 4
+SELECT id, v FROM rv_mt ORDER BY id
+-- expect:
+1 | b
+2 | c
+3 | z
+-- end
+
+-- case: merge_delete_only_updated_rows
+-- setup: DELETE FROM rv_mt
+-- setup: INSERT INTO rv_mt (id, v) VALUES (1, 'a')
+-- setup: MERGE INTO rv_mt d USING (SELECT 1 id, 'gone' v FROM DUAL UNION ALL SELECT 2, 'gone' FROM DUAL) s ON (d.id = s.id) WHEN MATCHED THEN UPDATE SET d.v = s.v DELETE WHERE d.v = 'gone' WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)
+SELECT id, v FROM rv_mt ORDER BY id
+-- expect:
+2 | gone
 -- end

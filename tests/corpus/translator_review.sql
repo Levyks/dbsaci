@@ -1,7 +1,8 @@
 # Regression cases for the 0.3.0 translator review: rules must not fire
 # inside literals or comments, typed date arithmetic, (+) and FULL JOIN in
 # subqueries, precedence, NULL ordering, format models, regexp case,
-# multi-table INSERT / MERGE semantics. Values are the Oracle results.
+# multi-table INSERT semantics (the MERGE ones live in merge_upsert.sql,
+# which PostgreSQL < 15 skips). Values are the Oracle results.
 
 -- fixture: CREATE TABLE IF NOT EXISTS rv_tree (id INT PRIMARY KEY, name TEXT, mgr INT)
 -- fixture: TRUNCATE rv_tree
@@ -9,7 +10,6 @@
 -- fixture: CREATE TABLE IF NOT EXISTS rv_flags (id INT, dual_flag INT, uid_x INT)
 -- fixture: TRUNCATE rv_flags
 -- fixture: INSERT INTO rv_flags VALUES (1, 7, 8)
--- fixture: CREATE TABLE IF NOT EXISTS rv_mt (id INT, v VARCHAR(10))
 -- fixture: CREATE TABLE IF NOT EXISTS rv_a (x INT)
 -- fixture: CREATE TABLE IF NOT EXISTS rv_b (x INT)
 
@@ -177,35 +177,4 @@ SELECT (SELECT COUNT(*) FROM rv_a) || '/' || (SELECT COUNT(*) FROM rv_b) FROM DU
 SELECT COUNT(*) FROM rv_a
 -- expect:
 1
--- end
-
--- case: merge_without_unique_key_honours_on
--- setup: DELETE FROM rv_mt
--- setup: INSERT INTO rv_mt (id, v) VALUES (1, 'a')
--- setup: MERGE INTO rv_mt d USING (SELECT 1 id, 'b' v FROM DUAL UNION ALL SELECT 2, 'c' FROM DUAL) s ON (d.id = s.id) WHEN MATCHED THEN UPDATE SET d.v = s.v WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)
-SELECT id, v FROM rv_mt ORDER BY id
--- expect:
-1 | b
-2 | c
--- end
-
--- case: merge_update_where_and_insert_where
--- setup: DELETE FROM rv_mt
--- setup: INSERT INTO rv_mt (id, v) VALUES (1, 'a')
--- setup: INSERT INTO rv_mt (id, v) VALUES (3, 'z')
--- setup: MERGE INTO rv_mt d USING (SELECT 1 id, 'b' v FROM DUAL UNION ALL SELECT 2, 'c' FROM DUAL UNION ALL SELECT 3, 'y' FROM DUAL UNION ALL SELECT 4, 'q' FROM DUAL) s ON (d.id = s.id) WHEN MATCHED THEN UPDATE SET d.v = s.v WHERE s.id <> 3 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v) WHERE s.id <> 4
-SELECT id, v FROM rv_mt ORDER BY id
--- expect:
-1 | b
-2 | c
-3 | z
--- end
-
--- case: merge_delete_only_updated_rows
--- setup: DELETE FROM rv_mt
--- setup: INSERT INTO rv_mt (id, v) VALUES (1, 'a')
--- setup: MERGE INTO rv_mt d USING (SELECT 1 id, 'gone' v FROM DUAL UNION ALL SELECT 2, 'gone' FROM DUAL) s ON (d.id = s.id) WHEN MATCHED THEN UPDATE SET d.v = s.v DELETE WHERE d.v = 'gone' WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)
-SELECT id, v FROM rv_mt ORDER BY id
--- expect:
-2 | gone
 -- end

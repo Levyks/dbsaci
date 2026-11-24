@@ -70,6 +70,9 @@ fn main() {
         .flat_map(|g| g.cases.iter().map(|c| format!("{}::{}", g.name, c.name)))
         .collect();
 
+    // Cases skipped because the server is below their group's version floor:
+    // a ledgered failure among them is "not applicable here", not "not run".
+    let mut below_floor_names: BTreeSet<String> = BTreeSet::new();
     let mut trials = Vec::new();
     for group in &groups {
         // A group can declare a minimum PostgreSQL major (`# requires-pg: N`) for
@@ -81,6 +84,9 @@ fn main() {
             backend == "postgres" && group.min_pg.is_some_and(|m| pg_major != 0 && pg_major < m);
         for case in &group.cases {
             let name = format!("{}::{}", group.name, case.name);
+            if below_floor {
+                below_floor_names.insert(name.clone());
+            }
             let job_tx = job_tx.clone();
             let case = case.clone();
             // `-- tag: skip` is reserved for cases that wedge the shared
@@ -126,6 +132,7 @@ fn main() {
         match evaluate_ledger(
             backend,
             &all_case_names,
+            &below_floor_names,
             &executed_names.lock().expect("executed_names lock"),
             &failed_names.lock().expect("failed_names lock"),
         ) {
@@ -144,12 +151,17 @@ fn main() {
 fn evaluate_ledger(
     backend: &str,
     all_cases: &BTreeSet<String>,
+    below_floor: &BTreeSet<String>,
     executed: &BTreeSet<String>,
     failed: &BTreeSet<String>,
 ) -> Result<(), String> {
     let expected = load_expected_failures(backend)?;
     let unknown: Vec<_> = expected.difference(all_cases).cloned().collect();
-    let not_run: Vec<_> = expected.difference(executed).cloned().collect();
+    let not_run: Vec<_> = expected
+        .difference(executed)
+        .filter(|name| !below_floor.contains(*name))
+        .cloned()
+        .collect();
     let unexpected: Vec<_> = failed.difference(&expected).cloned().collect();
     let xpass: Vec<_> = expected
         .intersection(executed)
