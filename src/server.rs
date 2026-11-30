@@ -1043,7 +1043,7 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
         {
             let mut whole = req.payload.to_vec();
             let sql_len = wire::execute_declared_sql_len(&req.payload).unwrap_or(0);
-            while whole.len() < sql_len + 16
+            while whole.len() < sql_len
                 && tns
                     .append_continuation(&mut whole, std::time::Duration::from_secs(5))
                     .await?
@@ -1052,15 +1052,13 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
             // descriptors/values can continue after the text, and ojdbc's first
             // fragment is not reliably the negotiated SDU size. Parse the frame
             // structurally and pull continuation packets until it is complete.
+            // A complete frame is never followed by a speculative wait: the
+            // client is waiting for our answer, so any idle wait here is added
+            // to the latency of every statement.
             while wire::execute_frame_incomplete(&whole)
                 && tns
                     .append_continuation(&mut whole, std::time::Duration::from_secs(5))
                     .await?
-            {}
-            // and whatever follows the SQL in the same burst (binds)
-            while tns
-                .append_continuation(&mut whole, std::time::Duration::from_millis(50))
-                .await?
             {}
             req.payload = bytes::Bytes::from(whole);
         }
