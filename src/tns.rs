@@ -71,11 +71,13 @@ pub struct Packet {
 /// The SDU DbSaci advertises in its ACCEPT (see [`build_accept_response`]).
 /// A client DATA packet of exactly this length was split by the client and is
 /// followed by continuation packets carrying the rest of the TTC message.
-pub const ADVERTISED_SDU: usize = 8192;
+pub const ADVERTISED_SDU: usize = 65_535;
 
 /// How long to wait for a continuation packet after a full-SDU packet. A
 /// message whose length is an exact multiple of the SDU has no continuation;
 /// the client then waits for our reply, so this bounds that (rare) stall.
+/// Content-aware Execute reassembly handles ojdbc's smaller fragments; this
+/// SDU fast path remains for clients that do fill whole packets.
 const CONTINUATION_WAIT: Duration = Duration::from_millis(250);
 
 enum TnsInner {
@@ -257,19 +259,19 @@ impl TnsStream {
     /// payloads (minus their data flags) are appended to the first packet's.
     pub async fn read_message(&mut self) -> Result<Packet> {
         let first = self.read_packet().await?;
-        if first.packet_type != PacketType::Data || first.wire_len < ADVERTISED_SDU {
+        if first.packet_type != PacketType::Data || !is_full_client_fragment(&first) {
             return Ok(first);
         }
         let mut payload = first.payload.to_vec();
-        let mut last_len = first.wire_len;
-        while last_len >= ADVERTISED_SDU && self.continuation_pending().await? {
+        let mut last_full = true;
+        while last_full && self.continuation_pending().await? {
             let next = self.read_packet().await?;
             if next.packet_type != PacketType::Data {
                 self.pushback = Some(next);
                 break;
             }
+            last_full = is_full_client_fragment(&next);
             payload.extend_from_slice(next.payload.get(2..).unwrap_or_default());
-            last_len = next.wire_len;
         }
         Ok(Packet {
             payload: Bytes::from(payload),
@@ -618,6 +620,10 @@ fn packet_length(header: &[u8; 8], mode: SduMode) -> (usize, bool) {
     }
 }
 
+fn is_full_client_fragment(packet: &Packet) -> bool {
+    packet.wire_len >= ADVERTISED_SDU
+}
+
 pub fn build_accept_response(version: u16) -> Bytes {
     // Byte-for-byte the ACCEPT a real Oracle 21c server sends (37 data bytes),
     // with only the version substituted. Offsets that matter to the clients'
@@ -631,7 +637,7 @@ pub fn build_accept_response(version: u16) -> Bytes {
     //   14    NSI flags1 (0x41 = SUPPORT_SECURITY_RENEG | DISABLE_NA — the
     //         `NA_REQUIRED` bit stays clear so no Native Network Encryption)
     //   15-23 ignored
-    //   24-27 SDU, 32-bit big-endian  = 8192  (python thin reads `caps.sdu` here)
+    //   24-27 SDU, 32-bit big-endian  (python thin reads `caps.sdu` here)
     //   28-32 ignored (5 bytes)
     //   33-36 flags2, 32-bit  = 0  → FAST_AUTH and HAS_END_OF_RESPONSE both
     //         clear, so thin drivers keep classic framing
@@ -652,8 +658,8 @@ pub fn build_accept_response(version: u16) -> Bytes {
     data[12..14].copy_from_slice(&(8u16 + 61).to_be_bytes()); // total packet length
     data[14] = 0x41; // NSI flags
     data[15] = 0x41;
-    data[24..28].copy_from_slice(&0x0000_2000u32.to_be_bytes()); // SDU 32-bit = 8192
-    data[28..32].copy_from_slice(&0x0000_2000u32.to_be_bytes()); // TDU 32-bit = 8192 (matches live Oracle 21c)
+    data[24..28].copy_from_slice(&(ADVERTISED_SDU as u32).to_be_bytes()); // SDU 32-bit
+    data[28..32].copy_from_slice(&(ADVERTISED_SDU as u32).to_be_bytes()); // TDU 32-bit
     // data[33..37] = flags2 = 0; data[37..61] = trailer = 0 (already zeroed).
     Bytes::copy_from_slice(&data)
 }
@@ -696,6 +702,40 @@ mod tests {
     fn retains_normal_large_sdu_header() {
         let header = [0x00, 0x00, 0x00, 0x18, 0x06, 0x00, 0x00, 0x00];
         assert_eq!(packet_length(&header, SduMode::Large), (24, false));
+    }
+
+    #[tokio::test]
+    async fn joins_ojdbc_sized_data_fragments() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+            let first_len = super::ADVERTISED_SDU;
+            let mut first = vec![0u8; first_len];
+            first[0..2].copy_from_slice(&(first_len as u16).to_be_bytes());
+            first[4] = super::PacketType::Data as u8;
+            first[8] = 0x03; // TTC message byte after the DATA flags
+            tokio::io::AsyncWriteExt::write_all(&mut connection, &first)
+                .await
+                .unwrap();
+
+            let continuation_body = [0x00, 0x00, b'a', b'b', b'c'];
+            let continuation_len = 8 + continuation_body.len();
+            let mut continuation = vec![0u8; continuation_len];
+            continuation[0..2].copy_from_slice(&(continuation_len as u16).to_be_bytes());
+            continuation[4] = super::PacketType::Data as u8;
+            continuation[8..].copy_from_slice(&continuation_body);
+            tokio::io::AsyncWriteExt::write_all(&mut connection, &continuation)
+                .await
+                .unwrap();
+        });
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut tns = TnsStream::new(stream);
+
+        let packet = tns.read_message().await.unwrap();
+        assert_eq!(packet.payload.len(), super::ADVERTISED_SDU - 8 + 3);
+        assert_eq!(&packet.payload[packet.payload.len() - 3..], b"abc");
+        client.await.unwrap();
     }
 
     #[tokio::test]

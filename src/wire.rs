@@ -982,8 +982,26 @@ pub fn parse_execute_request(payload: &[u8]) -> Result<ExecuteRequest> {
     // without counting the variant preamble fields.
     match parse_execute_strict(payload) {
         Ok(request) => Ok(request),
-        Err(strict_err) => parse_execute_scan(payload).map_err(|_| strict_err),
+        Err(strict_err) => match parse_execute_scan(payload) {
+            Ok(request) => Ok(request),
+            // A fragmented Execute commonly reaches DbSaci one TNS DATA packet
+            // short. Preserve that underflow (rather than the strict parser's
+            // incidental SQL-length mismatch) so the session loop can pull the
+            // continuation packet and parse again.
+            Err(scan_err @ Error::BufferUnderflow { .. }) => Err(scan_err),
+            Err(_) => Err(strict_err),
+        },
     }
+}
+
+/// Is this thin Execute frame structurally truncated? This is a framing
+/// question only: conversion and protocol mismatches in a complete frame do not
+/// qualify, but running out of bytes while scanning SQL descriptors/values does.
+pub fn execute_frame_incomplete(payload: &[u8]) -> bool {
+    matches!(
+        parse_execute_request(payload),
+        Err(Error::BufferUnderflow { .. })
+    )
 }
 
 fn parse_execute_strict(payload: &[u8]) -> Result<ExecuteRequest> {
@@ -1101,7 +1119,12 @@ fn parse_execute_strict(payload: &[u8]) -> Result<ExecuteRequest> {
             buf.read_ub2()?; // charset id
             buf.read_u8()?; // charset form
             buf.read_ub4()?; // LOB prefetch
-            buf.read_ub4()?; // oaccolid (12.2+)
+            // oracle-rs/python-oracledb carry a zero oaccolid here; ojdbc
+            // omits the field. A zero compact ub4 is exactly one zero byte,
+            // while a following descriptor / RowData marker never is.
+            if matches!(buf.peek_u8(), Ok(0)) {
+                buf.read_ub4()?; // oaccolid (12.2+)
+            }
             bind_types.push(oracle_type);
         }
     }
@@ -1280,7 +1303,12 @@ fn parse_execute_scan(payload: &[u8]) -> Result<ExecuteRequest> {
         buf.read_ub2()?; // charset id
         buf.read_u8()?; // charset form
         buf.read_ub4()?; // LOB prefetch
-        buf.read_ub4()?; // oaccolid
+        // oracle-rs/python-oracledb carry a zero oaccolid here; ojdbc omits
+        // the field. A zero compact ub4 is exactly one zero byte, while a
+        // following descriptor / RowData marker never is.
+        if matches!(buf.peek_u8(), Ok(0)) {
+            buf.read_ub4()?; // oaccolid
+        }
         bind_types.push(oracle_type);
     }
 
@@ -1931,6 +1959,22 @@ pub fn parse_execute_values_scan(
         num_iters: bind_rows.len().max(1) as u32,
         bind_rows,
     })
+}
+
+/// Cursor id from a thin-driver `REEXECUTE` (`0x04`) or
+/// `REEXECUTE_AND_FETCH` (`0x4e`) preamble. Both begin it as the first compact
+/// ub4 after the sequence byte; zero means the client's current cursor.
+pub fn parse_reexecute_cursor_id(payload: &[u8]) -> Option<u16> {
+    let mut buf = ReadBuffer::from_slice(payload);
+    (|| -> Result<u16> {
+        buf.read_u16_be()?;
+        buf.read_u8()?;
+        buf.read_u8()?;
+        buf.read_u8()?;
+        Ok(buf.read_ub4()? as u16)
+    })()
+    .ok()
+    .filter(|id| *id != 0)
 }
 
 pub fn parse_reexecute_request(
@@ -3991,9 +4035,11 @@ fn write_end_of_call_jdbc(
     buf.write_ub2(error_code as u16); // return code (short error number)
     buf.write_ub2(0); // array element with error
     buf.write_ub2(0); // array element errno
-    // Report the cursor id while rows remain; report 0 once the result is
-    // exhausted so ojdbc treats the server cursor as closed.
-    buf.write_ub2(if has_more { cursor_id.max(1) } else { 0 }); // current cursor id
+    // Report the cursor this call ran on. ojdbc reuses it as the handle of a
+    // cached statement on REEXECUTE_AND_FETCH; returning 0 for an exhausted
+    // result makes the next cached execution anonymous and ambiguous when the
+    // session alternates two cached statements.
+    buf.write_ub2(cursor_id); // current cursor id
     buf.write_sb2(error_pos as i16); // error position
     buf.write_u8(0); // sql type (ub1 — raw)
     buf.write_u8(0); // fatal flag (sb1 compact; 0 == raw 0x00)
@@ -4386,7 +4432,8 @@ mod tests {
     use super::{
         BindValue, bind_postgres_parameters, decode_bind_value, decode_oracle_number,
         encode_oracle_number_decimal, encode_oracle_number_i64, parse_auth_phase_one_request,
-        parse_execute_request, parse_reexecute_request, substitute_bind_values,
+        parse_execute_request, parse_execute_values_scan, parse_reexecute_cursor_id,
+        parse_reexecute_request, substitute_bind_values,
     };
 
     /// Malformed / truncated / adversarial packet bodies must come back as an
@@ -4439,6 +4486,23 @@ mod tests {
             let _ = parse_reexecute_request(&framed, "SELECT 1", &[2, 2, 2]);
             let _ = parse_auth_phase_one_request(body);
         }
+    }
+
+    #[test]
+    fn thin_reexecute_cursor_id_and_temporal_binds_decode() {
+        // Captured ojdbc shape: cursor 1, prefetch 10, constant 0x60, no flags,
+        // then one row with two strings and two DATEs. Each DATE's length byte
+        // is itself 0x07, the same value as the row marker.
+        let payload = [
+            0x08, 0x00, 0x03, 0x4e, 0x05, 0x01, 0x01, 0x01, 0x0a, 0x01, 0x60, 0x00, 0x07, 0x02,
+            b'M', b'1', 0x02, b'M', b'1', 0x07, 0x78, 0x7c, 0x01, 0x01, 0x01, 0x01, 0x01, 0x07,
+            0x78, 0x7c, 0x01, 0x03, 0x01, 0x01, 0x01,
+        ];
+        assert_eq!(parse_reexecute_cursor_id(&payload), Some(1));
+        let req = parse_execute_values_scan(&payload, "SELECT ?", &[1, 1, 12, 12]).unwrap();
+        assert_eq!(req.binds.len(), 4);
+        assert!(matches!(req.binds[0], BindValue::String(ref s) if s == "M1"));
+        assert!(matches!(req.binds[2], BindValue::Temporal(ref s) if s.contains("2024-01-01")));
     }
 
     #[test]
