@@ -37,7 +37,7 @@ fn render_metrics() -> String {
          # HELP dbsaci_statements_total Execute/Fetch/DML calls served.\n\
          # TYPE dbsaci_statements_total counter\n\
          dbsaci_statements_total {}\n\
-         # HELP dbsaci_backend_errors_total PostgreSQL errors mapped and returned to clients.\n\
+         # HELP dbsaci_backend_errors_total Backend errors mapped and returned to clients.\n\
          # TYPE dbsaci_backend_errors_total counter\n\
          dbsaci_backend_errors_total {}\n",
         g(&ACTIVE_SESSIONS),
@@ -1039,11 +1039,20 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
         // in further packets. Read until the declared text can be present.
         if req.packet_type == PacketType::Data
             && !oci_dialect
-            && let Some(sql_len) = wire::execute_declared_sql_len(&req.payload)
-            && req.payload.len() < sql_len
+            && wire::execute_declared_sql_len(&req.payload).is_some()
         {
             let mut whole = req.payload.to_vec();
+            let sql_len = wire::execute_declared_sql_len(&req.payload).unwrap_or(0);
             while whole.len() < sql_len + 16
+                && tns
+                    .append_continuation(&mut whole, std::time::Duration::from_secs(5))
+                    .await?
+            {}
+            // SQL length alone is not the whole frame: hundreds of bind
+            // descriptors/values can continue after the text, and ojdbc's first
+            // fragment is not reliably the negotiated SDU size. Parse the frame
+            // structurally and pull continuation packets until it is complete.
+            while wire::execute_frame_incomplete(&whole)
                 && tns
                     .append_continuation(&mut whole, std::time::Duration::from_secs(5))
                     .await?
@@ -1167,7 +1176,9 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                                 .or_else(|| oci_seq_to_sql.get(&req_seq))
                                 .or(last_execute.as_ref())
                         } else {
-                            last_execute.as_ref()
+                            wire::parse_reexecute_cursor_id(&payload)
+                                .and_then(|id| oci_id_to_sql.get(&id))
+                                .or(last_execute.as_ref())
                         };
                         if std::env::var("DBSACI_OCI_DEBUG").is_ok() {
                             eprintln!(
@@ -1187,9 +1198,10 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                             Some((sql, types)) if oci_dialect => {
                                 wire::parse_reexecute_request_oci(&payload, sql, types)
                             }
-                            Some((sql, types)) => {
-                                wire::parse_reexecute_request(&payload, sql, types)
-                            }
+                            Some((sql, types)) => wire::parse_execute_values_scan(
+                                &payload, sql, types,
+                            )
+                            .or_else(|_| wire::parse_reexecute_request(&payload, sql, types)),
                             None => Err(Error::Protocol(
                                 "reexecute with no prepared statement".to_string(),
                             )),
@@ -1611,7 +1623,13 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                                 tns.write_packet(PacketType::Data, &resp).await?;
                             }
                             Some(e) => {
-                                warn!("postgres batch DML error: {}", e);
+                                warn_backend_error(
+                                    config.backend,
+                                    session_id,
+                                    "batch-dml",
+                                    &pg_sql,
+                                    &e,
+                                );
                                 let (code, message, error_pos) = oracle_error_for_pos(&e);
                                 write_error_response(
                                     &mut tns,
@@ -1720,7 +1738,13 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                                         }
                                     }
                                     Err(e) => {
-                                        warn!("postgres query error: {}", e);
+                                        warn_backend_error(
+                                            config.backend,
+                                            session_id,
+                                            "query",
+                                            &pg_sql,
+                                            &e,
+                                        );
                                         let (code, message, error_pos) = oracle_error_for_pos(&e);
                                         write_error_response(
                                             &mut tns,
@@ -1737,7 +1761,13 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                                 }
                             }
                             Err(e) => {
-                                warn!("postgres query error: {}", e);
+                                warn_backend_error(
+                                    config.backend,
+                                    session_id,
+                                    "query",
+                                    &pg_sql,
+                                    &e,
+                                );
                                 let (code, message, error_pos) = oracle_error_for_pos(&e);
                                 write_error_response(
                                     &mut tns,
@@ -1793,7 +1823,7 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                                 tns.write_packet(PacketType::Data, &resp).await?;
                             }
                             Err(e) => {
-                                warn!("postgres DML error: {}", e);
+                                warn_backend_error(config.backend, session_id, "dml", &pg_sql, &e);
                                 let (code, message, error_pos) = oracle_error_for_pos(&e);
                                 write_error_response(
                                     &mut tns,
@@ -2079,6 +2109,24 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
 /// When `DBSACI_LOG_SQL` is set, print every Oracle→Postgres translation to
 /// stderr. Diagnostic only — the app integration harness turns this on to see
 /// exactly what SQL each failing query became.
+fn warn_backend_error(
+    backend: BackendKind,
+    session_id: u64,
+    operation: &str,
+    translated_sql: &str,
+    error: &Error,
+) {
+    let sql = translated_sql.chars().take(512).collect::<String>();
+    warn!(
+        backend = backend.as_str(),
+        session_id,
+        operation,
+        translated_sql = %sql,
+        error = %error,
+        "backend query failed"
+    );
+}
+
 fn log_sql_translation(oracle_sql: &str, pg_sql: &str) {
     if std::env::var_os("DBSACI_LOG_SQL").is_some() {
         let o = oracle_sql.split_whitespace().collect::<Vec<_>>().join(" ");

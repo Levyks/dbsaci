@@ -27,6 +27,15 @@ pub enum BackendKind {
     MariaDb,
 }
 
+impl BackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::MariaDb => "mariadb",
+        }
+    }
+}
+
 /// Backend operations required by the Oracle session loop. Keeping this
 /// contract separate from a driver prevents the wire protocol from acquiring
 /// PostgreSQL- or MariaDB-specific assumptions.
