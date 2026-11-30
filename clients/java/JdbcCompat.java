@@ -19,6 +19,7 @@ public class JdbcCompat {
         System.out.println("connecting: " + url + " as " + user);
         try (Connection c = DriverManager.getConnection(url, user, pw)) {
             System.out.println("connected; " + c.getMetaData().getDatabaseProductVersion());
+            check("isvalid_fresh_connection", c.isValid(5), true);
             try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT 1 FROM DUAL")) { r.next(); check("select_1", r.getInt(1), 1); }
             try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT name FROM people WHERE id = 1")) { r.next(); check("people_row", r.getString(1), "Ada"); }
             try (PreparedStatement p = c.prepareStatement("SELECT name FROM people WHERE id = ?")) {
@@ -89,6 +90,7 @@ public class JdbcCompat {
             }
             runNullWireProbe(c);
             runLongStatementProbes(c);
+            runValidityProbes(c);
             runBillingAlternationProbe(c, url, user, pw);
             c.commit();
         }
@@ -278,11 +280,45 @@ public class JdbcCompat {
         }
     }
 
+    // Connection pools (HikariCP, the Micronaut JDBC health indicator) call
+    // Connection.isValid(timeout), which ojdbc answers with a TTC ping. A false
+    // result makes the pool discard the connection.
+    static void runValidityProbes(Connection c) throws SQLException {
+        check("isvalid_after_long_sql", c.isValid(5), true);
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT 1 FROM DUAL")) { r.next(); }
+        check("isvalid_after_query", c.isValid(5), true);
+        try { check("in_500_binds_for_isvalid", countInList(c, 500), 1); } catch (SQLException e) { check("in_500_binds_for_isvalid", e.getMessage(), "ok"); }
+        check("isvalid_after_large_execute", c.isValid(5), true);
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT LEVEL FROM DUAL CONNECT BY LEVEL <= 2500")) {
+            while (r.next()) { }
+        }
+        check("isvalid_after_many_row_fetch", c.isValid(5), true);
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT LEVEL FROM DUAL CONNECT BY LEVEL <= 2500")) {
+            r.next();
+            check("isvalid_with_open_cursor", c.isValid(5), true);
+        }
+        // HikariCP-style loop: validate, borrow-style query, validate again.
+        boolean allValid = true;
+        long worst = 0;
+        for (int i = 0; i < 50; i++) {
+            long t0 = System.nanoTime();
+            allValid &= c.isValid(5);
+            worst = Math.max(worst, (System.nanoTime() - t0) / 1_000_000);
+            try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT 1 FROM DUAL")) { r.next(); }
+        }
+        check("isvalid_pool_loop_50", allValid, true);
+        check("isvalid_pool_loop_fast", worst < 1000, true);
+    }
+
     static void runLongStatementProbes(Connection c) throws SQLException {
         check("in_300_binds", countInList(c, 300), 1);
+        check("isvalid_after_in_300_binds", c.isValid(5), true);
         check("in_500_binds", countInList(c, 500), 1);
+        check("isvalid_after_in_500_binds", c.isValid(5), true);
         check("long_sql_4k_no_binds", longSelect(c, 4_200), 1);
+        check("isvalid_after_long_sql_4k_no_binds", c.isValid(5), true);
         check("long_sql_32k_no_binds", longSelect(c, 33_000), 1);
+        check("isvalid_after_long_sql_32k_no_binds", c.isValid(5), true);
     }
 
     static int countInList(Connection c, int n) throws SQLException {

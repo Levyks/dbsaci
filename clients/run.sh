@@ -71,7 +71,7 @@ INSERT INTO $people VALUES (1,'Ada',1),(2,'Grace',1),(3,'Linus',2),(4,'Margaret'
 SQL
   echo "== installing the DbSaci dictionary =="
   cargo build --quiet --bin dbsaci
-  ./target/debug/dbsaci --backend mariadb --db-host 127.0.0.1 --db-port "$db_port" \
+  "${CARGO_TARGET_DIR:-$root/target}/debug/dbsaci" --backend mariadb --db-host 127.0.0.1 --db-port "$db_port" \
     install --admin-user root --admin-password root
   export DBSACI_BACKEND=mariadb
   export DBSACI_DB_NAME="$schema"
@@ -141,7 +141,7 @@ export DBSACI_HEALTH_ADDR="127.0.0.1:${health_port}"
 export DBSACI_STATEMENT_TIMEOUT_MS="${DBSACI_STATEMENT_TIMEOUT_MS:-2000}"
 export RUST_LOG="${RUST_LOG:-dbsaci=info}"
 [ -n "$oracle_version" ] && export DBSACI_ORACLE_VERSION="$oracle_version"
-./target/debug/dbsaci > /tmp/dbsaci_stderr.log 2>&1 &
+"${CARGO_TARGET_DIR:-$root/target}/debug/dbsaci" > /tmp/dbsaci_stderr.log 2>&1 &
 dbsaci_pid=$!
 
 echo "== waiting for dbsaci /readyz =="

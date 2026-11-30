@@ -164,8 +164,11 @@ pub fn strip_piggyback(payload: &[u8]) -> Option<&[u8]> {
     // Function codes a real `[0x03][func]` message can carry after the
     // piggybacks. (`0x03` itself is the message type, never a function: a
     // closed cursor id 3 right before the message must not look like one.)
-    const KNOWN_FUNCS: [u8; 12] = [
-        0x04, 0x05, 0x09, 0x0e, 0x0f, 0x2f, 0x3b, 0x47, 0x4e, 0x5e, 0x67, 0x69,
+    // Includes the no-op housekeeping calls (SET_END_TO_END 0x87, PING 0x93,
+    // SET_SCHEMA 0x98): ojdbc defers a cursor close onto whichever call comes
+    // next, and Connection.isValid() sends nothing but a PING.
+    const KNOWN_FUNCS: [u8; 15] = [
+        0x04, 0x05, 0x09, 0x0e, 0x0f, 0x2f, 0x3b, 0x47, 0x4e, 0x5e, 0x67, 0x69, 0x87, 0x93, 0x98,
     ];
     let mut i = 2;
     // Structural walk first. Every piggyback the thin drivers send (cursor
@@ -4485,6 +4488,19 @@ mod tests {
             let _ = parse_execute_request(&framed);
             let _ = parse_reexecute_request(&framed, "SELECT 1", &[2, 2, 2]);
             let _ = parse_auth_phase_one_request(body);
+        }
+    }
+
+    #[test]
+    fn piggybacked_cursor_close_is_stripped_before_housekeeping_calls() {
+        // ojdbc: PIGGYBACK(0x78, close cursor 1) then the real call. isValid()
+        // sends PING (0x93) after a statement closed its cursor.
+        for func in [0x93u8, 0x87, 0x98] {
+            let payload = [
+                0x00, 0x00, 0x11, 0x78, 0x07, 0x01, 0x01, 0x01, 0x01, 0x01, 0x03, func, 0x08,
+            ];
+            let inner = super::strip_piggyback(&payload).expect("embedded call found");
+            assert_eq!(&inner[..2], &[0x03, func]);
         }
     }
 
