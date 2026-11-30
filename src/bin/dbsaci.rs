@@ -31,6 +31,7 @@
 //! | `--oracle-version`    | `DBSACI_ORACLE_VERSION` | `19c`        | impersonated Oracle release (`11` or `19`) |
 //! | `--tls-cert` / `--tls-key` | `DBSACI_TLS_CERT` / `DBSACI_TLS_KEY` | unset | TCPS on the TNS listener |
 //! | `--db-ssl`            | `DBSACI_DB_SSL`        | false         | require TLS to the backend |
+//! | `--allow-stale-dictionary` | `DBSACI_ALLOW_STALE_DICTIONARY` | false | MariaDB: serve even when `dbsaci_sys` is missing/stale |
 //!
 //! ## Credential model
 //!
@@ -210,6 +211,11 @@ struct ServeArgs {
     /// PEM private key for TCPS on the TNS listener.
     #[arg(long, env = "DBSACI_TLS_KEY")]
     tls_key: Option<PathBuf>,
+
+    /// MariaDB: serve even when the `dbsaci_sys` data dictionary is missing or
+    /// stale. Without this explicit opt-out, startup refuses that server.
+    #[arg(long, env = "DBSACI_ALLOW_STALE_DICTIONARY", default_value_t = false)]
+    allow_stale_dictionary: bool,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -417,6 +423,7 @@ async fn serve(common: Common, args: ServeArgs, credentials: Credentials) {
         if users.is_empty() {
             tracing::info!("no named logins configured; skipping the startup check");
         }
+        let mut dictionary_failures = Vec::new();
         for user in users {
             let Some(pw) = credentials.password_for(&user) else {
                 continue;
@@ -426,7 +433,26 @@ async fn serve(common: Common, args: ServeArgs, credentials: Credentials) {
                     tracing::info!("startup check ({user}): {}", l.what);
                 } else {
                     tracing::warn!("startup check ({user}): {}", l.what);
+                    if l.what.starts_with("data dictionary `") {
+                        dictionary_failures.push(format!("{user}: {}", l.what));
+                    }
                 }
+            }
+        }
+        if !dictionary_failures.is_empty() {
+            let detail = dictionary_failures.join("; ");
+            if args.allow_stale_dictionary {
+                tracing::warn!(
+                    "serving with a missing or stale DbSaci data dictionary because \
+                     --allow-stale-dictionary is set: {detail}"
+                );
+            } else {
+                eprintln!(
+                    "dbsaci cannot serve this MariaDB server: {detail}. Run `dbsaci install` \
+                     with an administrative account, or explicitly opt out with \
+                     --allow-stale-dictionary / DBSACI_ALLOW_STALE_DICTIONARY=true."
+                );
+                std::process::exit(1);
             }
         }
     }

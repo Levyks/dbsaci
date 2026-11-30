@@ -30,6 +30,7 @@ apply to every subcommand.
 | `--oracle-version <V>` | `DBSACI_ORACLE_VERSION` | `19` | Impersonated Oracle release: `11` / `11g` / `11.2`, or `19` / `19c`. Changes the banner, `AUTH_VERSION_*`, and the auth-verifier family. |
 | `--identifier-case <upper\|lower>` | `DBSACI_IDENTIFIER_CASE` | `upper` | MariaDB only: how Oracle names are *stored*. `upper` keeps Oracle's own spelling (`EMP`, `"MixedCase"`) — MariaDB names are the Oracle names; `lower` stores Oracle-normal names in lower case, for schemas authored in the MariaDB convention. Only matters when the server's `lower_case_table_names` is `0`. No effect on PostgreSQL. See [Identifier case](/dbsaci/getting-started/#identifier-case). |
 | `--max-sessions <N>` | `DBSACI_MAX_SESSIONS` | *(unlimited)* | Refuse clients beyond this many concurrent sessions. |
+| `--allow-stale-dictionary` | `DBSACI_ALLOW_STALE_DICTIONARY` | `false` | MariaDB only: explicit opt-out that lets `serve` start with a missing or stale `dbsaci_sys` dictionary. Without it, that server is refused at startup; run `dbsaci install` instead whenever possible. |
 | `--health-addr <ADDR>` | `DBSACI_HEALTH_ADDR` | *(off)* | `host:port` for `/healthz` + `/readyz` + `/metrics`. Unset → no health server. |
 
 ## Timeouts & lifecycle

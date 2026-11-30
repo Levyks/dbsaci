@@ -104,8 +104,8 @@ for the backend-by-backend feature status.
 
 Then connect any Oracle client to `//host:1521/FREEPDB1`.
 
-Or run it from a container (`levyks/dbsaci:0.3.4`) —
-`docker run -p 1521:1521 -e DBSACI_DB_HOST=… levyks/dbsaci:0.3.4`. See the
+Or run it from a container (`levyks/dbsaci:0.3.5`) —
+`docker run -p 1521:1521 -e DBSACI_DB_HOST=… levyks/dbsaci:0.3.5`. See the
 [docs](https://levyks.github.io/dbsaci/getting-started/) for a full
 docker-compose.
 
@@ -184,9 +184,11 @@ names lose their case there). `dbsaci check` explains what it found.
 functions MariaDB lacks live in one database, `dbsaci_sys`, installed once per
 server and DbSaci version (`dbsaci install`, or automatically on first connect
 when the login may create it). The views run with the caller's rights, so
-`ALL_TABLES` shows what that account can see. Nothing is created in
-application schemas; `dbsaci install --drop-legacy` removes what 0.2.x left
-there.
+`ALL_TABLES` shows what that account can see. `serve` refuses a server whose
+dictionary is missing or stale — upgrade it with `dbsaci install`; only a
+deliberate degraded deployment should opt out with `--allow-stale-dictionary` /
+`DBSACI_ALLOW_STALE_DICTIONARY=true`. Nothing is created in application schemas;
+`dbsaci install --drop-legacy` removes what 0.2.x left there.
 
 ### Transactions (MariaDB)
 

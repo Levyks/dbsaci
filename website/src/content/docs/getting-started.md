@@ -9,7 +9,7 @@ sets `SQL_MODE=ORACLE` and the rest of the session itself), plus a login role
 for the proxy to use. Below, "the client" is any supported Oracle driver.
 
 :::note[Getting the image / binary]
-`docker pull levyks/dbsaci:0.3.4` — a ~20 MB image: one static binary (musl + mimalloc) and a CA bundle on `scratch`; no shell, no package manager.
+`docker pull levyks/dbsaci:0.3.5` — a ~20 MB image: one static binary (musl + mimalloc) and a CA bundle on `scratch`; no shell, no package manager.
 Every release is published on [Docker Hub](https://hub.docker.com/r/levyks/dbsaci/tags)
 as `levyks/dbsaci:<version>` (matching the git tag `v<version>`), and `latest`
 follows the newest release; pin a version in anything you deploy. The image is
@@ -43,7 +43,7 @@ services:
     ports: ["5432:5432"]
 
   dbsaci:
-    image: levyks/dbsaci:0.3.4
+    image: levyks/dbsaci:0.3.5
     depends_on: [postgres]
     environment:
       DBSACI_LISTEN: 0.0.0.0:1521
@@ -77,7 +77,7 @@ docker run --rm -p 1521:1521 -p 9500:9500 \
   -e DBSACI_DB_PASSWORD=pgpw \
   -e DBSACI_ORACLE_VERSION=19 \
   -e DBSACI_HEALTH_ADDR=0.0.0.0:9500 \
-  levyks/dbsaci:0.3.4
+  levyks/dbsaci:0.3.5
 ```
 
 Your PostgreSQL must have `orafce` installed in the target database
@@ -118,8 +118,10 @@ dbsaci --backend mariadb --db-host 127.0.0.1 --db-user appuser:apppw
 
 The same options work as `DBSACI_*` variables (`DBSACI_BACKEND=mariadb`, …), so
 the container image runs the same way. On startup, `serve` checks every
-configured login and logs what it found — a missing schema or dictionary shows
-up there instead of at the first client.
+configured login and logs what it found. A missing or stale dictionary is
+fatal at startup — run the one-shot `install` below (or, only for a deliberate
+degraded deployment, opt out with `--allow-stale-dictionary` /
+`DBSACI_ALLOW_STALE_DICTIONARY=true`).
 
 With Docker Compose, a one-shot `install` service creates (or, after an upgrade,
 updates) the dictionary before the proxy starts:
@@ -140,7 +142,7 @@ services:
 
   # Creates or upgrades the Oracle data dictionary, then exits.
   dbsaci-install:
-    image: levyks/dbsaci:0.3.4
+    image: levyks/dbsaci:0.3.5
     command: install
     depends_on:
       mariadb: { condition: service_healthy }
@@ -150,7 +152,7 @@ services:
       DBSACI_ADMIN_PASSWORD: root
 
   dbsaci:
-    image: levyks/dbsaci:0.3.4
+    image: levyks/dbsaci:0.3.5
     depends_on:
       dbsaci-install: { condition: service_completed_successfully }
     environment:
