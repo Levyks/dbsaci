@@ -213,7 +213,8 @@ struct ServeArgs {
     tls_key: Option<PathBuf>,
 
     /// MariaDB: serve even when the `dbsaci_sys` data dictionary is missing or
-    /// stale. Without this explicit opt-out, startup refuses that server.
+    /// stale and no configured login can install it. Without this explicit
+    /// opt-out, startup refuses that server.
     #[arg(long, env = "DBSACI_ALLOW_STALE_DICTIONARY", default_value_t = false)]
     allow_stale_dictionary: bool,
 }
@@ -428,7 +429,24 @@ async fn serve(common: Common, args: ServeArgs, credentials: Credentials) {
             let Some(pw) = credentials.password_for(&user) else {
                 continue;
             };
-            for l in dbsaci::mariadb::check(&cfg, &user, pw).await {
+            let dictionary_bad = |lines: &[dbsaci::mariadb::CheckLine]| {
+                lines
+                    .iter()
+                    .any(|l| !l.ok && l.what.starts_with("data dictionary `"))
+            };
+            let mut lines = dbsaci::mariadb::check(&cfg, &user, pw).await;
+            // A login allowed to create the dictionary installs or upgrades it
+            // here, as its first session would; only a dictionary that stays
+            // missing or stale refuses the server below.
+            if dictionary_bad(&lines)
+                && dbsaci::mariadb::install_dictionary_as(&cfg, &user, pw).await
+            {
+                tracing::info!(
+                    "startup check ({user}): installed or upgraded the DbSaci data dictionary"
+                );
+                lines = dbsaci::mariadb::check(&cfg, &user, pw).await;
+            }
+            for l in lines {
                 if l.ok {
                     tracing::info!("startup check ({user}): {}", l.what);
                 } else {

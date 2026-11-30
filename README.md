@@ -182,12 +182,12 @@ names lose their case there). `dbsaci check` explains what it found.
 `ALL_*` / `USER_*` / `SYS.*` views, `V$VERSION`, `NLS_SESSION_PARAMETERS`,
 `SYS_CONTEXT`, `DBMS_OUTPUT`, `DBMS_METADATA.GET_DDL` and a few Oracle
 functions MariaDB lacks live in one database, `dbsaci_sys`, installed once per
-server and DbSaci version (`dbsaci install`, or automatically on first connect
-when the login may create it). The views run with the caller's rights, so
-`ALL_TABLES` shows what that account can see. `serve` refuses a server whose
-dictionary is missing or stale — upgrade it with `dbsaci install`; only a
-deliberate degraded deployment should opt out with `--allow-stale-dictionary` /
-`DBSACI_ALLOW_STALE_DICTIONARY=true`. Nothing is created in application schemas;
+server and DbSaci version (`dbsaci install`, or automatically at startup when a
+configured login may create it). The views run with the caller's rights, so
+`ALL_TABLES` shows what that account can see. If the dictionary is missing or
+stale and no configured login can install it, `serve` refuses the server —
+upgrade it with `dbsaci install`; only a deliberate degraded deployment should
+opt out with `--allow-stale-dictionary` / `DBSACI_ALLOW_STALE_DICTIONARY=true`. Nothing is created in application schemas;
 `dbsaci install --drop-legacy` removes what 0.2.x left there.
 
 ### Transactions (MariaDB)

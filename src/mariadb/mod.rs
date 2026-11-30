@@ -660,12 +660,8 @@ pub struct CheckLine {
     pub what: String,
 }
 
-/// `dbsaci check`: can `login` use this server through DbSaci? Reports the
-/// server version, case sensitivity, the login's schema and the data
-/// dictionary. Never changes anything.
-pub async fn check(cfg: &MariaDbConfig, login: &str, password: &str) -> Vec<CheckLine> {
-    let mut out = Vec::new();
-    let mut line = |ok: bool, what: String| out.push(CheckLine { ok, what });
+/// Connection options for `login` with no default database.
+fn login_opts(cfg: &MariaDbConfig, login: &str, password: &str) -> Opts {
     let mut builder = OptsBuilder::default()
         .ip_or_hostname(cfg.host.clone())
         .tcp_port(cfg.port)
@@ -675,7 +671,29 @@ pub async fn check(cfg: &MariaDbConfig, login: &str, password: &str) -> Vec<Chec
     if let Some(tls) = cfg.ssl_opts() {
         builder = builder.ssl_opts(tls);
     }
-    let mut conn = match Conn::new(Opts::from(builder)).await {
+    Opts::from(builder)
+}
+
+/// Install or upgrade the data dictionary as `login`, as the first session
+/// would. True when the dictionary is current afterwards; false when the
+/// login lacks the privileges (logged) or the server cannot be reached.
+pub async fn install_dictionary_as(cfg: &MariaDbConfig, login: &str, password: &str) -> bool {
+    match session::ensure_dictionary(&login_opts(cfg, login, password)).await {
+        Ok((ok, _)) => ok,
+        Err(e) => {
+            tracing::warn!("data dictionary install as '{login}' failed: {e}");
+            false
+        }
+    }
+}
+
+/// `dbsaci check`: can `login` use this server through DbSaci? Reports the
+/// server version, case sensitivity, the login's schema and the data
+/// dictionary. Never changes anything.
+pub async fn check(cfg: &MariaDbConfig, login: &str, password: &str) -> Vec<CheckLine> {
+    let mut out = Vec::new();
+    let mut line = |ok: bool, what: String| out.push(CheckLine { ok, what });
+    let mut conn = match Conn::new(login_opts(cfg, login, password)).await {
         Ok(c) => c,
         Err(e) => {
             line(

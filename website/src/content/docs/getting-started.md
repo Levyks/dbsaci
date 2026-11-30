@@ -118,9 +118,10 @@ dbsaci --backend mariadb --db-host 127.0.0.1 --db-user appuser:apppw
 
 The same options work as `DBSACI_*` variables (`DBSACI_BACKEND=mariadb`, …), so
 the container image runs the same way. On startup, `serve` checks every
-configured login and logs what it found. A missing or stale dictionary is
-fatal at startup — run the one-shot `install` below (or, only for a deliberate
-degraded deployment, opt out with `--allow-stale-dictionary` /
+configured login and logs what it found. A login allowed to create the
+dictionary installs or upgrades it there; a dictionary that stays missing or
+stale is fatal at startup — run the one-shot `install` below (or, only for a
+deliberate degraded deployment, opt out with `--allow-stale-dictionary` /
 `DBSACI_ALLOW_STALE_DICTIONARY=true`).
 
 With Docker Compose, a one-shot `install` service creates (or, after an upgrade,
