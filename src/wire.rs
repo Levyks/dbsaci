@@ -187,6 +187,34 @@ pub fn strip_piggyback(payload: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// Cursor ids closed by the CLOSE_CURSORS (`0x69`) piggybacks in front of the
+/// real call, read structurally. Empty when the payload has no piggyback or
+/// one of an unknown shape.
+pub fn piggyback_closed_cursors(payload: &[u8]) -> Vec<u16> {
+    let mut ids = Vec::new();
+    let mut i = 2;
+    while payload.get(i) == Some(&0x11) {
+        let p = &payload[i..];
+        let Some(n) = piggyback_len(p) else {
+            break;
+        };
+        if p.get(1) == Some(&0x69) {
+            let mut buf = ReadBuffer::from_slice(p);
+            let _ = (buf.read_u8(), buf.read_u8(), buf.read_u8(), buf.read_u8());
+            let count = buf.read_ub4().unwrap_or(0);
+            for _ in 0..count {
+                match buf.read_ub4() {
+                    Ok(id) if id > 0 && id <= u32::from(u16::MAX) => ids.push(id as u16),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        i += n;
+    }
+    ids
+}
+
 /// Length of one `[0x11][func][seq][ptr][count ub4][count x ub4]` piggyback.
 fn piggyback_len(p: &[u8]) -> Option<usize> {
     let mut buf = ReadBuffer::from_slice(p);
@@ -1978,6 +2006,21 @@ pub fn parse_reexecute_cursor_id(payload: &[u8]) -> Option<u16> {
     })()
     .ok()
     .filter(|id| *id != 0)
+}
+
+/// The prefetch (row count) a thin-driver `REEXECUTE` / `REEXECUTE_AND_FETCH`
+/// asks for: the ub4 after the cursor id.
+pub fn reexecute_prefetch(payload: &[u8]) -> Option<u32> {
+    let mut buf = ReadBuffer::from_slice(payload);
+    (|| -> Result<u32> {
+        buf.read_u16_be()?;
+        buf.read_u8()?;
+        buf.read_u8()?;
+        buf.read_u8()?;
+        buf.read_ub4()?;
+        buf.read_ub4()
+    })()
+    .ok()
 }
 
 pub fn parse_reexecute_request(
@@ -4412,6 +4455,10 @@ mod tests {
         ];
         let inner = crate::wire::strip_piggyback(&p).unwrap();
         assert_eq!(&inner[..2], &[0x03, 0x5e]);
+        assert_eq!(
+            crate::wire::piggyback_closed_cursors(&[0, 0, 0x03, 0x5e]),
+            Vec::<u16>::new()
+        );
         // several cursors, multi-byte ids (cursor 0x035e = 862)
         let p = [
             0x00, 0x00, 0x11, 0x69, 0x06, 0x01, 0x01, 0x02, 0x02, 0x03, 0x5e, 0x01, 0x03, 0x03,
@@ -4421,6 +4468,7 @@ mod tests {
             &crate::wire::strip_piggyback(&p).unwrap()[..2],
             &[0x03, 0x5e]
         );
+        assert_eq!(crate::wire::piggyback_closed_cursors(&p), vec![862, 3]);
         // captured frame (cursor 1)
         let p = [
             0x00, 0x00, 0x11, 0x78, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x11, 0x69, 0x06, 0x01,
@@ -4436,7 +4484,7 @@ mod tests {
         BindValue, bind_postgres_parameters, decode_bind_value, decode_oracle_number,
         encode_oracle_number_decimal, encode_oracle_number_i64, parse_auth_phase_one_request,
         parse_execute_request, parse_execute_values_scan, parse_reexecute_cursor_id,
-        parse_reexecute_request, substitute_bind_values,
+        parse_reexecute_request, reexecute_prefetch, substitute_bind_values,
     };
 
     /// Malformed / truncated / adversarial packet bodies must come back as an
@@ -4519,6 +4567,21 @@ mod tests {
         assert_eq!(req.binds.len(), 4);
         assert!(matches!(req.binds[0], BindValue::String(ref s) if s == "M1"));
         assert!(matches!(req.binds[2], BindValue::Temporal(ref s) if s.contains("2024-01-01")));
+        // The value scan does not read the header: the prefetch comes from it.
+        assert_eq!(reexecute_prefetch(&payload), Some(10));
+    }
+
+    #[test]
+    fn thin_reexecute_without_binds_keeps_the_client_prefetch() {
+        // python-oracledb thin REEXECUTE_AND_FETCH of a no-bind query:
+        // cursor 1, prefetch 2 (its default prefetchrows). Sending a full
+        // batch instead overflows the client's 2-row buffer.
+        let payload = [
+            0x00, 0x00, 0x03, 0x4e, 0xc8, 0x01, 0x01, 0x01, 0x02, 0x01, 0x20, 0x00,
+        ];
+        assert_eq!(reexecute_prefetch(&payload), Some(2));
+        let req = parse_reexecute_request(&payload, "SELECT 1 FROM DUAL", &[]).unwrap();
+        assert_eq!(req.prefetch, 2);
     }
 
     #[test]

@@ -1073,6 +1073,19 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                 // cursor itself, so skip the piggyback and act on the embedded
                 // `0x03` message.
                 let payload: std::borrow::Cow<[u8]> = if req.payload.get(2) == Some(&0x11) {
+                    // Where DbSaci hands out a cursor id per statement, honour
+                    // the client's deferred CLOSE_CURSORS: a cursor abandoned
+                    // mid-stream otherwise keeps its backend stream (on
+                    // PostgreSQL, the connection) and the next query waits on
+                    // it forever. Thin clients that share one id keep the
+                    // replace-on-execute behaviour.
+                    if oci_dialect || newer_describe_framing {
+                        for id in wire::piggyback_closed_cursors(&req.payload) {
+                            if let Some(mut closed) = cursors.remove(&id) {
+                                closed.finish().await;
+                            }
+                        }
+                    }
                     match wire::strip_piggyback(&req.payload) {
                         Some(inner) => {
                             let mut framed = Vec::with_capacity(inner.len() + 2);
@@ -1196,10 +1209,26 @@ async fn handle_connection(mut tns: TnsStream, session_id: u64, config: Config) 
                             Some((sql, types)) if oci_dialect => {
                                 wire::parse_reexecute_request_oci(&payload, sql, types)
                             }
-                            Some((sql, types)) => wire::parse_execute_values_scan(
-                                &payload, sql, types,
-                            )
-                            .or_else(|_| wire::parse_reexecute_request(&payload, sql, types)),
+                            // Without binds the header parser is exact. With
+                            // binds, the value scan decodes the rows (temporal
+                            // binds included) but knows nothing of the header,
+                            // so the client's prefetch comes from the header:
+                            // a zero prefetch sends more rows than the client
+                            // asked for (python-oracledb: IndexError in row data).
+                            Some((sql, types)) if types.is_empty() => {
+                                wire::parse_reexecute_request(&payload, sql, types)
+                            }
+                            Some((sql, types)) => {
+                                wire::parse_execute_values_scan(&payload, sql, types)
+                                    .map(|mut scan| {
+                                        scan.prefetch = wire::reexecute_prefetch(&payload)
+                                            .unwrap_or(scan.prefetch);
+                                        scan
+                                    })
+                                    .or_else(|_| {
+                                        wire::parse_reexecute_request(&payload, sql, types)
+                                    })
+                            }
                             None => Err(Error::Protocol(
                                 "reexecute with no prepared statement".to_string(),
                             )),

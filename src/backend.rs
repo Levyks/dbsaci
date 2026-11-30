@@ -248,7 +248,9 @@ const STMT_CACHE_CAP: usize = 256;
 /// rows are pulled from PostgreSQL in batches so a large result is never held
 /// whole in the proxy.
 pub struct RowCursor {
-    stream: Pin<Box<RowStream>>,
+    /// `None` once finished: an unread stream must be dropped before anything
+    /// else runs on the connection (its remaining rows are still in flight).
+    stream: Option<Pin<Box<RowStream>>>,
     columns: Vec<ColumnMeta>,
     exhausted: bool,
     savepoint_held: bool,
@@ -275,7 +277,10 @@ impl RowCursor {
     ) -> Result<Vec<Vec<Option<Vec<u8>>>>> {
         let mut out = Vec::with_capacity(n.min(1024));
         while out.len() < n {
-            match self.stream.next().await {
+            let Some(stream) = self.stream.as_mut() else {
+                break;
+            };
+            match stream.next().await {
                 Some(Ok(row)) => {
                     let tz = backend.session_tz();
                     let mut enc = Vec::with_capacity(self.columns.len());
@@ -309,6 +314,9 @@ impl RowCursor {
     /// cursor or the session ends.
     pub async fn finish(&mut self, backend: &PostgresBackend) {
         self.exhausted = true;
+        // Drop the stream first: the connection cannot answer the RELEASE
+        // below while an abandoned cursor's unread rows wait for a reader.
+        self.stream = None;
         if self.savepoint_held {
             let _ = backend.finish_statement().await;
             self.savepoint_held = false;
@@ -723,7 +731,7 @@ impl PostgresBackend {
             }
         };
         Ok(RowCursor {
-            stream: Box::pin(stream),
+            stream: Some(Box::pin(stream)),
             columns,
             exhausted: false,
             savepoint_held: true,
